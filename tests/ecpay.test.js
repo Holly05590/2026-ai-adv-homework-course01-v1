@@ -180,4 +180,57 @@ describe('ECPay payment endpoints', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('VALIDATION_ERROR');
   });
+
+  it('result 付款失敗（如信用卡被拒）導回 payment=failed 且訂單維持 pending', async () => {
+    // 建立訂單並發起綠界付款以取得 MerchantTradeNo
+    const prodRes = await request(app).get('/api/products');
+    const productId = prodRes.body.data.products[3].id;
+    await request(app)
+      .post('/api/cart')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ productId, quantity: 1 });
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ recipientName: 'A', recipientEmail: 'a@b.com', recipientAddress: 'addr' });
+    const failOrderId = orderRes.body.data.id;
+
+    const checkoutRes = await request(app)
+      .post(`/api/payments/ecpay/checkout/${failOrderId}`)
+      .set('Authorization', `Bearer ${userToken}`);
+    const merchantTradeNo = checkoutRes.body.data.params.MerchantTradeNo;
+
+    // 模擬主動查詢綠界：交易未成立（信用卡被拒）
+    vi.spyOn(ecpay, 'queryTradeInfo').mockResolvedValueOnce({
+      raw: { TradeStatus: '10200095' },
+      tradeStatus: '10200095',
+      paid: false,
+      verified: true,
+    });
+
+    // 綠界以 Form POST 導回 OrderResultURL（無需 JWT）
+    const res = await request(app)
+      .post('/api/payments/ecpay/result')
+      .type('form')
+      .send({ MerchantTradeNo: merchantTradeNo });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(`/orders/${failOrderId}?payment=failed`);
+
+    // 綠界路徑付款失敗時訂單維持 pending（可重試），不會轉成 failed
+    const orderCheck = await request(app)
+      .get(`/api/orders/${failOrderId}`)
+      .set('Authorization', `Bearer ${userToken}`);
+    expect(orderCheck.body.data.status).toBe('pending');
+  });
+
+  it('result 查無對應訂單時導回 /orders?payment=failed', async () => {
+    const res = await request(app)
+      .post('/api/payments/ecpay/result')
+      .type('form')
+      .send({ MerchantTradeNo: 'NONEXISTENT123' });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/orders?payment=failed');
+  });
 });

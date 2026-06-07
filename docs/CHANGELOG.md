@@ -21,7 +21,8 @@
 - `PATCH /api/orders/:id/pay`（模擬付款）保留供測試，但前台改以綠界金流為主要付款方式。
 
 ### Tests
-- 新增 `tests/ecpay.test.js`：CheckMacValue 官方測試向量、`isTradePaid` 判斷、`buildCheckoutParams`，以及 checkout / verify 端點整合測試（查詢以 `vi.spyOn` mock 避免外部網路）。
+- 新增 `tests/ecpay.test.js`：CheckMacValue 官方測試向量、`isTradePaid` 判斷、`buildCheckoutParams`，以及 checkout / verify / result 端點整合測試（查詢以 `vi.spyOn` mock 避免外部網路）。
+- 補上付款失敗路徑：`/result` 在交易未成立（如信用卡被拒，TradeStatus=10200095）時導回 `payment=failed` 且訂單維持 `pending`（綠界路徑不會轉成 `failed`）；以及 `/result` 查無對應訂單時導回 `/orders?payment=failed`。
 
 ---
 

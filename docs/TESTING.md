@@ -33,7 +33,7 @@ npx vitest
 | `tests/orders.test.js` | 訂單建立、空車失敗、未授權、列表、詳情 | 依賴 seed 商品；註冊新使用者 |
 | `tests/adminProducts.test.js` | 後台商品 CRUD、權限拒絕 | `getAdminToken()`（seed admin） |
 | `tests/adminOrders.test.js` | 後台訂單列表、狀態篩選、詳情、權限拒絕 | `getAdminToken()`；前置建立一筆訂單 |
-| `tests/ecpay.test.js` | 綠界 service（CheckMacValue 官方向量、`isTradePaid`、`buildCheckoutParams`）+ checkout / verify 端點 | `registerUser()`；查詢綠界以 `vi.spyOn` mock；讀取 `.claude/skills/ecpay/test-vectors/checkmacvalue.json` |
+| `tests/ecpay.test.js` | 綠界 service（CheckMacValue 官方向量、`isTradePaid`、`buildCheckoutParams`）+ checkout / verify / result 端點（含付款失敗導回、查無訂單導回） | `registerUser()`；查詢綠界以 `vi.spyOn` mock；讀取 `.claude/skills/ecpay/test-vectors/checkmacvalue.json` |
 
 ---
 
