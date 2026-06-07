@@ -71,21 +71,22 @@
     </div>
 
     <!-- Payment Buttons -->
-    <div v-if="order.status === 'pending'" class="flex gap-4">
+    <div v-if="order.status === 'pending'" class="flex flex-wrap items-center gap-4">
       <button
-        @click="handlePaySuccess"
+        @click="payWithEcpay"
         :disabled="paying"
-        class="bg-sage text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-sage/90 transition-colors disabled:opacity-50"
+        class="bg-rose-primary text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-rose-primary/90 transition-colors disabled:opacity-50"
       >
-        {{ paying ? '處理中...' : '付款成功' }}
+        {{ paying ? '前往綠界中...' : '前往綠界付款' }}
       </button>
       <button
-        @click="handlePayFail"
-        :disabled="paying"
-        class="bg-red-500 text-white px-8 py-3 rounded-full text-sm font-medium hover:bg-red-600 transition-colors disabled:opacity-50"
+        @click="verifyPayment"
+        :disabled="verifying"
+        class="border border-sage text-sage px-8 py-3 rounded-full text-sm font-medium hover:bg-sage/10 transition-colors disabled:opacity-50"
       >
-        {{ paying ? '處理中...' : '付款失敗' }}
+        {{ verifying ? '查詢中...' : '確認付款結果' }}
       </button>
+      <p class="w-full text-xs text-text-muted">付款完成後會自動導回；若未更新，請點「確認付款結果」由系統向綠界查詢。</p>
     </div>
   </template>
 </div>

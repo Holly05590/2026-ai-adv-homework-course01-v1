@@ -33,6 +33,7 @@ app.use('/api/admin/orders', require('./src/routes/adminOrderRoutes'));
 app.use('/api/products', require('./src/routes/productRoutes'));
 app.use('/api/cart', require('./src/routes/cartRoutes'));
 app.use('/api/orders', require('./src/routes/orderRoutes'));
+app.use('/api/payments/ecpay', require('./src/routes/ecpayRoutes'));
 
 // Page Routes
 app.use('/', require('./src/routes/pageRoutes'));

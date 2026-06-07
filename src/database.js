@@ -53,6 +53,12 @@ function initializeDatabase() {
       total_amount INTEGER NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'failed')),
 
+      -- 綠界 ECPay 金流欄位
+      merchant_trade_no TEXT UNIQUE,  -- 送給綠界的交易編號（≤20 英數字）
+      ecpay_trade_no TEXT,            -- 綠界回傳的交易編號 TradeNo
+      payment_type TEXT,              -- 綠界回傳的付款方式（如 Credit_CreditCard）
+      paid_at TEXT,                   -- 付款完成時間（綠界 PaymentDate）
+
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
@@ -68,9 +74,28 @@ function initializeDatabase() {
     );
   `);
 
+  // Migrate existing databases (add ECPay columns if missing)
+  migrateOrdersEcpayColumns();
+
   // Seed data
   seedAdminUser();
   seedProducts();
+}
+
+// 為既有的 database.sqlite 補上綠界金流欄位（CREATE TABLE IF NOT EXISTS 不會新增欄位）
+function migrateOrdersEcpayColumns() {
+  const cols = db.prepare("PRAGMA table_info(orders)").all().map((c) => c.name);
+  const additions = [
+    ['merchant_trade_no', 'TEXT'],
+    ['ecpay_trade_no', 'TEXT'],
+    ['payment_type', 'TEXT'],
+    ['paid_at', 'TEXT'],
+  ];
+  for (const [name, type] of additions) {
+    if (!cols.includes(name)) {
+      db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`);
+    }
+  }
 }
 
 function seedAdminUser() {
