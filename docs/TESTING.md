@@ -33,6 +33,7 @@ npx vitest
 | `tests/orders.test.js` | 訂單建立、空車失敗、未授權、列表、詳情 | 依賴 seed 商品；註冊新使用者 |
 | `tests/adminProducts.test.js` | 後台商品 CRUD、權限拒絕 | `getAdminToken()`（seed admin） |
 | `tests/adminOrders.test.js` | 後台訂單列表、狀態篩選、詳情、權限拒絕 | `getAdminToken()`；前置建立一筆訂單 |
+| `tests/ecpay.test.js` | 綠界 service（CheckMacValue 官方向量、`isTradePaid`、`buildCheckoutParams`）+ checkout / verify 端點 | `registerUser()`；查詢綠界以 `vi.spyOn` mock；讀取 `.claude/skills/ecpay/test-vectors/checkmacvalue.json` |
 
 ---
 
@@ -51,6 +52,7 @@ npx vitest
       'tests/orders.test.js',
       'tests/adminProducts.test.js',
       'tests/adminOrders.test.js',
+      'tests/ecpay.test.js',
     ],
   },
   hookTimeout: 10000,
@@ -200,6 +202,17 @@ Remove-Item database.sqlite*
 ### 6.7 測試之間 cart_items 殘留
 
 `tests/cart.test.js` 的訪客模式 case 用了一個動態 `sessionId = 'test-session-' + Date.now()`，每次跑都會新建一份購物車（不會清理），但 session id 不同所以不會互相干擾。**會員模式**則用 `registerUser()` 新註冊（email 含 timestamp 與 random，避免衝突）。**這個策略接受資料累積**，請理解這是專案目前的設計取捨。
+
+### 6.8 第三方整合測試不要打真實外網
+
+`tests/ecpay.test.js` 對需要連外的 `ecpay.queryTradeInfo` 一律用 `vi.spyOn(ecpay, 'queryTradeInfo').mockResolvedValueOnce({...})` mock，**不實際呼叫綠界**。原因：
+
+- 測試不應依賴外部服務可用性與網路（CI 可能無外網）。
+- 綠界查詢有時效（`TimeStamp` 3 分鐘）與唯一交易編號限制，難以重複。
+
+加解密等純函式（`genCheckMacValue`、`isTradePaid`、`buildCheckoutParams`）則直接測，並以 `.claude/skills/ecpay/test-vectors/checkmacvalue.json` 的官方向量驗證正確性。
+
+> `vi.spyOn(...).mockResolvedValueOnce(...)` 只 mock **一次**呼叫；多次呼叫的測試需各自 mock，或改用 `mockResolvedValue`。
 
 ---
 

@@ -29,6 +29,7 @@
                                   │  ├── /api/products/*        │
                                   │  ├── /api/cart/*            │
                                   │  ├── /api/orders/*          │
+                                  │  ├── /api/payments/ecpay/*  │
                                   │  ├── /api/admin/products/*  │
                                   │  ├── /api/admin/orders/*    │
                                   │  ├── / (頁面路由)            │
@@ -56,7 +57,7 @@
 | `swagger-config.js` | swagger-jsdoc 設定：定義 `info`、`servers`、`securitySchemes`（bearerAuth + sessionId），掃描範圍為 `./src/routes/*.js`。 |
 | `vitest.config.js` | 測試設定：`globals: true`、`fileParallelism: false`、固定 `sequence.files` 順序、`hookTimeout: 10000`。 |
 | `package.json` | scripts、dependencies。 |
-| `.env.example` | 環境變數範本（含 JWT、Server URL、Admin seed、ECPay 預留欄位）。 |
+| `.env.example` | 環境變數範本（含 JWT、Server URL、Admin seed、ECPay 金流設定）。 |
 | `.env` | 實際環境變數（git ignored）。 |
 | `database.sqlite` | SQLite 資料庫檔案（首次啟動自動建立，git ignored）。 |
 | `.gitignore` | 忽略 node_modules、`*.sqlite*`、`.env*`、`public/css/output.css` 等。 |
@@ -65,7 +66,7 @@
 
 | 路徑 | 用途 |
 |------|------|
-| `src/database.js` | better-sqlite3 連線、`CREATE TABLE IF NOT EXISTS`（users、products、cart_items、orders、order_items）、PRAGMA（WAL + foreign_keys）、seed admin user 與 8 筆商品。模組載入時即執行 `initializeDatabase()`，匯出 `db` instance。 |
+| `src/database.js` | better-sqlite3 連線、`CREATE TABLE IF NOT EXISTS`（users、products、cart_items、orders、order_items）、PRAGMA（WAL + foreign_keys）、seed admin user 與 8 筆商品。模組載入時即執行 `initializeDatabase()`，匯出 `db` instance。內含 `migrateOrdersEcpayColumns()`：為既有 `database.sqlite` 以 `ALTER TABLE` 補上綠界金流欄位（`CREATE TABLE IF NOT EXISTS` 不會新增欄位）。 |
 | `src/middleware/sessionMiddleware.js` | 讀取 request header `x-session-id`，若存在則寫入 `req.sessionId`。**全域掛載**（所有請求都會經過）。 |
 | `src/middleware/authMiddleware.js` | 驗證 `Authorization: Bearer <JWT>`：使用 HS256 驗章、查 DB 確認使用者仍存在；成功則寫入 `req.user = { userId, email, role }`。失敗回 401。 |
 | `src/middleware/adminMiddleware.js` | 必須在 `authMiddleware` 之後使用：檢查 `req.user.role === 'admin'`，否則回 403。 |
@@ -74,9 +75,16 @@
 | `src/routes/productRoutes.js` | `GET /api/products`（分頁）、`GET /api/products/:id`。完全公開。 |
 | `src/routes/cartRoutes.js` | 購物車 CRUD。**內含本檔自有的 `dualAuth` middleware（JWT 優先，否則 session）與 `getOwnerCondition` helper**。 |
 | `src/routes/orderRoutes.js` | 訂單 CRUD。**整支 router 套用 `authMiddleware`**（`router.use(authMiddleware)`）。包含 `POST /`、`GET /`、`GET /:id`、`PATCH /:id/pay`，以及 `generateOrderNo()` helper。 |
+| `src/routes/ecpayRoutes.js` | 綠界金流端點：`POST /checkout/:orderId`（JWT）、`POST /result`（OrderResultURL，無認證）、`POST /notify`（ReturnURL 佔位，無認證）、`POST /verify/:orderId`（JWT）。內含 `applyQueryResult()` 冪等對帳 helper。掛載於 `/api/payments/ecpay`。 |
 | `src/routes/adminProductRoutes.js` | 後台商品 CRUD。**整支 router 套用 `authMiddleware + adminMiddleware`**。 |
 | `src/routes/adminOrderRoutes.js` | 後台訂單列表／詳情。同樣套用 admin middleware。 |
 | `src/routes/pageRoutes.js` | EJS 頁面渲染。內含 `renderFront()` 與 `renderAdmin()` 兩個 helper（採用「先 render page 取得 body → 再 render layout 包進去」的二段式渲染）。 |
+
+### `src/services/`（外部整合 / 商業服務）
+
+| 路徑 | 用途 |
+|------|------|
+| `src/services/ecpay.js` | 綠界 ECPay AIO 金流核心邏輯：`ecpayUrlEncode`、`genCheckMacValue` / `verifyCheckMacValue`（SHA256，timing-safe）、`genMerchantTradeNo`、`formatTradeDate`（UTC+8）、`sanitizeText`、`buildCheckoutParams`（建立付款參數）、`isTradePaid`（付款判斷，含測試環境信用卡中繼碼特例）、`queryTradeInfo`（主動查詢 QueryTradeInfo/V5）。商店金鑰與端點由環境變數決定。 |
 
 ### `views/`（EJS 模板）
 
@@ -90,7 +98,7 @@
 | `views/pages/checkout.ejs` | 結帳表單（收件人資訊）。 |
 | `views/pages/login.ejs` | 登入 / 註冊兩 tab。 |
 | `views/pages/orders.ejs` | 我的訂單列表。 |
-| `views/pages/order-detail.ejs` | 訂單詳情 + 模擬付款按鈕（success / fail）。 |
+| `views/pages/order-detail.ejs` | 訂單詳情 +「前往綠界付款」/「確認付款結果」按鈕。 |
 | `views/pages/404.ejs` | 404 頁面。 |
 | `views/pages/admin/products.ejs` | 後台商品管理（含新增 / 編輯 modal、刪除確認）。 |
 | `views/pages/admin/orders.ejs` | 後台訂單管理（狀態篩選、詳情 modal）。 |
@@ -118,7 +126,7 @@
 | `public/js/pages/checkout.js` | 結帳 Vue app：表單驗證、`POST /api/orders`、成功後轉址至 `/orders/:id`。 |
 | `public/js/pages/login.js` | 登入／註冊 Vue app：tab 切換、validate、`Auth.login()`、依 redirect query 轉址。 |
 | `public/js/pages/orders.js` | 我的訂單列表 Vue app。 |
-| `public/js/pages/order-detail.js` | 訂單詳情 Vue app：含 `simulatePay(action)` 呼叫 `PATCH /api/orders/:id/pay`。 |
+| `public/js/pages/order-detail.js` | 訂單詳情 Vue app：`payWithEcpay()` 取得綠界參數動態組 form 整頁跳轉付款；`verifyPayment()` 呼叫 `POST /api/payments/ecpay/verify/:id` 主動對帳；導回（`?payment=success` 但訂單仍 pending）時自動觸發對帳。 |
 | `public/js/pages/admin-products.js` | 後台商品 CRUD Vue app：modal 新增 / 編輯 / 刪除確認。 |
 | `public/js/pages/admin-orders.js` | 後台訂單列表 Vue app：狀態篩選（`watch(statusFilter)` 觸發重新查詢）、詳情 modal。 |
 
@@ -133,6 +141,7 @@
 | `tests/orders.test.js` | 訂單建立／空車失敗／未登入失敗／列表／詳情測試。 |
 | `tests/adminProducts.test.js` | 後台商品 CRUD + 一般使用者拒絕測試。 |
 | `tests/adminOrders.test.js` | 後台訂單列表／狀態篩選／詳情／一般使用者拒絕測試。 |
+| `tests/ecpay.test.js` | 綠界 service 單元測試（CheckMacValue 官方向量、`isTradePaid` 判斷、`buildCheckoutParams`）+ checkout/verify 端點整合測試（查詢以 `vi.spyOn` mock 避免外部網路）。 |
 
 ---
 
@@ -148,7 +157,7 @@
    - **`require('./src/database')`** ← 同步建立資料表、執行 seed（admin user + 商品）。**這是同步阻塞操作**，server 不會在 DB 準備好前開始 listen。
    - 建立 `app`，設定 view engine = `ejs`、views path、static 路徑。
    - 掛載全域 middleware：`cors`（origin = `FRONTEND_URL` 或 `http://localhost:3001`）、`express.json()`、`express.urlencoded()`、`sessionMiddleware`。
-   - 掛載 API 路由（順序見 app.js 第 30-35 行）。
+   - 掛載 API 路由（auth、products、cart、orders、payments/ecpay、admin/products、admin/orders；順序見 app.js 路由掛載段）。
    - 掛載頁面路由 `app.use('/', pageRoutes)`。
    - 404 handler：路徑以 `/api` 開頭回 JSON、其他渲染 `pages/404`。
    - errorHandler（4 參數）放最後。
@@ -198,7 +207,18 @@
 | POST | `/api/orders` | Bearer | 從購物車建立訂單（**transaction**：新增 order、新增 order_items、扣庫存、清空購物車） |
 | GET | `/api/orders` | Bearer | 自己的訂單列表（依建立時間倒序） |
 | GET | `/api/orders/:id` | Bearer | 訂單詳情（含 items；只能看自己的訂單） |
-| PATCH | `/api/orders/:id/pay` | Bearer | 模擬付款：`{action: "success" \| "fail"}` → `paid` / `failed` |
+| PATCH | `/api/orders/:id/pay` | Bearer | 模擬付款（保留）：`{action: "success" \| "fail"}` → `paid` / `failed` |
+
+### `/api/payments/ecpay` — 綠界金流（`src/routes/ecpayRoutes.js`）
+
+> 採綠界 AIO 全方位金流。本地端無法接收綠界 Server-to-Server 通知，付款結果一律由本地端主動查詢綠界（QueryTradeInfo）確認。詳見 [`FEATURES.md` §5](./FEATURES.md#5-綠界金流模組apipaymentsecpay) 與本文件 §8。
+
+| Method | Path | 認證 | 用途 |
+|--------|------|------|------|
+| POST | `/api/payments/ecpay/checkout/:orderId` | Bearer | 產生綠界付款 `action` + 含 `CheckMacValue` 參數（前端組 form 自動送出） |
+| POST | `/api/payments/ecpay/result` | 無 | OrderResultURL：綠界導回瀏覽器，後端主動查詢後 302 導向訂單頁 |
+| POST | `/api/payments/ecpay/notify` | 無 | ReturnURL 佔位（本地收不到），一律回純文字 `1\|OK` |
+| POST | `/api/payments/ecpay/verify/:orderId` | Bearer | 主動查詢綠界並對帳更新訂單（付款結果的可信來源） |
 
 ### `/api/admin/products` — 後台商品（`src/routes/adminProductRoutes.js`）
 
@@ -279,7 +299,8 @@
 | `CONFLICT` | 409 | Email 已被註冊；刪除商品時尚有 pending 訂單 |
 | `STOCK_INSUFFICIENT` | 400 | 加入購物車 / 修改數量 / 建立訂單時庫存不足 |
 | `CART_EMPTY` | 400 | 建立訂單時購物車為空 |
-| `INVALID_STATUS` | 400 | 對非 `pending` 狀態的訂單進行付款 |
+| `INVALID_STATUS` | 400 | 對非 `pending` 狀態的訂單進行付款 / 發起綠界付款 |
+| `ECPAY_QUERY_FAILED` | 502 | 主動查詢綠界 QueryTradeInfo 失敗（網路 / 逾時等） |
 | `INTERNAL_ERROR` | 500 | 未處理的例外（透過 `errorHandler`） |
 
 ### 分頁回應格式
@@ -415,7 +436,13 @@ SQLite 資料庫（檔案：`database.sqlite`），啟用 WAL 模式與 foreign 
 | `recipient_address` | TEXT | NOT NULL | 收件地址 |
 | `total_amount` | INTEGER | NOT NULL | 訂單總額（建立當下計算固定） |
 | `status` | TEXT | NOT NULL DEFAULT `'pending'` CHECK IN (`'pending'`, `'paid'`, `'failed'`) | 付款狀態 |
+| `merchant_trade_no` | TEXT | UNIQUE | 送給綠界的交易編號（≤20 英數字，每次發起付款重新產生） |
+| `ecpay_trade_no` | TEXT |  | 綠界回傳的交易編號 `TradeNo`（對帳成功後寫入） |
+| `payment_type` | TEXT |  | 綠界回傳的付款方式（如 `Credit_CreditCard`） |
+| `paid_at` | TEXT |  | 付款完成時間（綠界 `PaymentDate`） |
 | `created_at` | TEXT | NOT NULL DEFAULT `datetime('now')` |  |
+
+> 上述 4 個綠界欄位由本次「綠界金流」功能新增。新環境由 `CREATE TABLE` 直接建立；舊環境由 `migrateOrdersEcpayColumns()` 在啟動時以 `ALTER TABLE orders ADD COLUMN ...` 補上（見下方 migration 策略）。
 
 ### `order_items`
 
@@ -435,35 +462,54 @@ SQLite 資料庫（檔案：`database.sqlite`），啟用 WAL 模式與 foreign 
 
 ### Schema migration 策略
 
-目前**沒有 migration 工具**。Schema 變更：
+目前**沒有泛用 migration 工具**。Schema 變更：
 
 - 新增欄位 / 表：直接修改 `src/database.js` 的 `CREATE TABLE IF NOT EXISTS`（會在新環境生效，舊環境需手動 `ALTER TABLE` 或刪掉 `database.sqlite` 重新 seed）。
+- **針對既有資料庫的輕量 migration**：可在 `initializeDatabase()` 內呼叫類似 `migrateOrdersEcpayColumns()` 的函式——先以 `PRAGMA table_info(<table>)` 取得現有欄位，缺少時才 `ALTER TABLE ... ADD COLUMN`（具冪等性，重複啟動安全）。綠界金流的 4 個 orders 欄位即採此方式相容舊 `database.sqlite`。
 - 不可逆變更（rename column 等）：建議寫 migration script 並更新 schema；舊環境刪 `database.sqlite` 重啟即可重建。
 
 ---
 
-## 8. 金流／第三方整合
+## 8. 金流／第三方整合（綠界 ECPay）
 
-`.env.example` 預留了 ECPay（綠界）相關環境變數：
+已串接綠界 ECPay **AIO 全方位金流（CMV-SHA256）**。核心邏輯封裝於 `src/services/ecpay.js`，端點位於 `src/routes/ecpayRoutes.js`（掛載於 `/api/payments/ecpay`）。各端點完整行為見 [`FEATURES.md` §5](./FEATURES.md#5-綠界金流模組apipaymentsecpay)。
+
+### 環境變數
 
 ```
-ECPAY_MERCHANT_ID=3002607
+ECPAY_MERCHANT_ID=3002607          # 測試帳號（預設）
 ECPAY_HASH_KEY=pwFHCqoQZGmho4w6
 ECPAY_HASH_IV=EkRm7iFT261dpevs
-ECPAY_ENV=staging
+ECPAY_ENV=staging                  # production 切換正式環境端點
+ECPAY_CHOOSE_PAYMENT=ALL           # 付款方式；ALL 全部 / Credit 僅信用卡 …
+BASE_URL=http://localhost:3001     # 組 OrderResultURL / ReturnURL / ClientBackURL
 ```
 
-**目前實作未串接真實金流**。`PATCH /api/orders/:id/pay` 為「模擬付款」：
+`ECPAY_ENV` 決定端點主機：staging = `payment-stage.ecpay.com.tw`、production = `payment.ecpay.com.tw`。
 
-- 接受 body `{ action: "success" | "fail" }`。
-- 直接將訂單 `status` 改為 `paid` 或 `failed`（**沒有實際呼叫金流商**）。
-- 商業約束：訂單必須是 `status === 'pending'` 才能付款，否則回 400 `INVALID_STATUS`。
+### 設計核心：本地端主動查詢（不信任前端結果）
 
-若未來要整合 ECPay：
+本專案僅運行於本地端，**綠界 Server-to-Server 通知（ReturnURL）無法送達 `localhost`**。因此：
 
-- 建立訂單時應同時生成 ECPay 付款表單 / URL（CheckMacValue 由 hash key/iv 計算）。
-- 接收 ECPay 的 ReturnURL / OrderResultURL callback，驗證 CheckMacValue 後更新 `orders.status`。
-- 環境變數 `ECPAY_ENV` 用於切換 staging（`payment-stage.ecpay.com.tw`）與正式（`payment.ecpay.com.tw`）。
+- 付款後綠界以 Form POST 把**瀏覽器**導回 `OrderResultURL`（`/api/payments/ecpay/result`，localhost 瀏覽器可達）。
+- 後端**不信任**導回 body 的付款欄位，改以 `queryTradeInfo()`（QueryTradeInfo/V5）**主動向綠界查詢**，驗證回應 `CheckMacValue` + 金額後才更新 `orders.status = 'paid'`。
+- `ReturnURL`（`/notify`）僅為綠界必填佔位，一律回 `1|OK`。
+- 對帳具冪等性（`applyQueryResult`：僅 `pending` 才更新），可由導回自動觸發或使用者手動點「確認付款結果」（`/verify`）重試。
+
+### CheckMacValue 與付款判斷
+
+- `genCheckMacValue` / `verifyCheckMacValue`：依綠界規格排序參數 → 夾 HashKey/HashIV → `ecpayUrlEncode`（模擬 .NET `HttpUtility.UrlEncode`）→ SHA256 → 大寫；驗證採 `crypto.timingSafeEqual`。已用官方 test-vectors 驗證。
+- `isTradePaid`：除 `TradeStatus === '1'` 外，另處理綠界測試環境信用卡授權成功卻回中繼碼的特例（驗證通過 + 有真實 `TradeNo` + 金額相符 → 視為已付款）。
+
+### 與「模擬付款」的關係
+
+`PATCH /api/orders/:id/pay`（模擬付款）仍保留，可直接把訂單改為 `paid` / `failed`（不呼叫金流商），主要供測試使用；前台訂單詳情頁已改用上述綠界流程。
+
+### 上線正式環境注意
+
+- 換成正式 MerchantID / HashKey / HashIV，`ECPAY_ENV=production`，`BASE_URL` 改為 HTTPS 公開網域。
+- 補上可公開訪問的 `ReturnURL`（Server Notify）+ 冪等處理，主動查詢作為對帳備援。
+- `ReturnURL` / `OrderResultURL` 僅支援 80/443 埠，不可置於 CDN 後方。
 
 ## 9. 資料流範例
 
@@ -514,4 +560,31 @@ db.transaction(() => {
 })
    ↓
 回傳 201 { data: { id, order_no, total_amount, status: 'pending', items, created_at } }
+```
+
+### 綠界付款（AIO + 本地端主動查詢）
+
+```
+POST /api/payments/ecpay/checkout/:orderId  (Bearer)
+   ↓ authMiddleware → 確認訂單屬於自己且為 pending
+   ↓ genMerchantTradeNo() → UPDATE orders.merchant_trade_no
+   ↓ buildCheckoutParams() → 算 CheckMacValue
+   ← 200 { data: { action, params } }
+        │
+   前端用 params 動態組 <form method=POST action> 自動送出 → 綠界付款頁
+        │ 消費者完成付款
+        ▼  綠界 Form POST 導回「瀏覽器」
+POST /api/payments/ecpay/result  (無認證，body 含 MerchantTradeNo)
+   ↓ 以 MerchantTradeNo 反查 order（查無 → 302 /orders?payment=failed）
+   ↓ ecpay.queryTradeInfo(MerchantTradeNo, { expectedAmount })  ← 主動查詢綠界
+   ↓   verifyCheckMacValue(回應) + isTradePaid()
+   ↓ applyQueryResult()：若 order 仍 pending 且已付款 → UPDATE status='paid',
+   ↓                     ecpay_trade_no, payment_type, paid_at
+   ← 302 /orders/:id?payment=success | failed
+        │
+   （前端導回後若仍 pending，order-detail.js 會再呼叫 /verify 重試對帳；
+     使用者亦可手動點「確認付款結果」）
+POST /api/payments/ecpay/verify/:orderId  (Bearer)
+   ↓ 同樣 queryTradeInfo + applyQueryResult（冪等）
+   ← 200 { data: { ...order, items, trade_status, paid } }
 ```

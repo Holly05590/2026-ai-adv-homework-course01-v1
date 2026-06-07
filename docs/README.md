@@ -8,7 +8,7 @@
 
 | 類別 | 套件 / 版本 | 用途 |
 |------|------|------|
-| Runtime | Node.js | 執行環境（建議使用 LTS 版本） |
+| Runtime | Node.js | 執行環境（建議 18+ LTS；綠界查詢使用內建 `fetch` 與 `crypto`） |
 | Web Framework | `express` ~4.16.1 | HTTP server、路由 |
 | Database | `better-sqlite3` ^12.8.0 | 同步式 SQLite client，啟用 WAL 模式 |
 | Auth — Password | `bcrypt` ^6.0.0 | 密碼雜湊（成本 10；測試環境降為 1 以加速） |
@@ -56,10 +56,11 @@
 │   ├── pages/              # 前台與後台頁面
 │   └── partials/           # head、header、footer、notification、admin-header、admin-sidebar
 ├── src/
-│   ├── database.js         # better-sqlite3 連線、CREATE TABLE、seed
+│   ├── database.js         # better-sqlite3 連線、CREATE TABLE、seed、欄位 migration
 │   ├── middleware/         # sessionMiddleware、authMiddleware、adminMiddleware、errorHandler
-│   └── routes/             # 7 個 router 檔案（auth/products/cart/orders + admin* + pageRoutes）
-└── tests/                  # vitest 測試（setup.js + 6 個 .test.js）
+│   ├── services/           # 第三方整合（ecpay.js 綠界金流）
+│   └── routes/             # 8 個 router 檔案（auth/products/cart/orders/ecpay + admin* + pageRoutes）
+└── tests/                  # vitest 測試（setup.js + 7 個 .test.js）
 ```
 
 詳細目錄與檔案用途請見 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
@@ -93,7 +94,7 @@ npm run openapi
 
 - 前台：`/`、`/products/:id`、`/cart`、`/checkout`、`/login`、`/orders`、`/orders/:id`
 - 後台（需 admin 登入）：`/admin/products`、`/admin/orders`
-- API 前綴：`/api/auth/*`、`/api/products/*`、`/api/cart/*`、`/api/orders/*`、`/api/admin/products/*`、`/api/admin/orders/*`
+- API 前綴：`/api/auth/*`、`/api/products/*`、`/api/cart/*`、`/api/orders/*`、`/api/payments/ecpay/*`、`/api/admin/products/*`、`/api/admin/orders/*`
 
 預設 admin 帳號（由 seed 建立，可由環境變數 `ADMIN_EMAIL` / `ADMIN_PASSWORD` 覆寫）：
 

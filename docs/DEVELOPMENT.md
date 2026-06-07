@@ -104,6 +104,16 @@
 1. 新增 `public/js/<name>.js`。
 2. 在 `views/layouts/front.ejs` 與 `views/layouts/admin.ejs` 加入 `<script src="/js/<name>.js"></script>`（注意載入順序：依賴 `Auth` 的需排在 `auth.js` 之後）。
 
+### 3.6 新增第三方整合（service 層）
+
+涉及外部服務（金流、物流、通知等）的邏輯放在 `src/services/<name>.js`，與 route handler 分離（route 只負責 HTTP 層、service 負責整合與運算），便於單元測試與替換。參考 `src/services/ecpay.js`：
+
+1. **建立 `src/services/<name>.js`**：純函式優先，金鑰／端點等由 `process.env` 讀取並提供合理預設；匯出可被測試的小函式（如加密、簽章、查詢）。
+2. **route 檔案 `require` 該 service**，handler 內呼叫 service 並把結果轉成統一回應格式 `{ data, error, message }`。
+3. **回呼／導回端點**：若外部服務會回呼，注意哪些端點**不需認證**（由外部觸發），並**驗證回呼簽章**（如綠界 CheckMacValue）後才更新資料；不信任外部 / 前端帶回的金額或狀態。
+4. **撰寫 service 單元測試**（可用官方 test-vectors 驗證加密邏輯）；對外部網路呼叫於整合測試中以 `vi.spyOn(service, 'fn').mockResolvedValueOnce(...)` mock，避免測試依賴外網。
+5. **更新 `docs/ARCHITECTURE.md`**（§2 `src/services/` 清單、§8 第三方整合）與 `docs/FEATURES.md`。
+
 ---
 
 ## 4. 環境變數表
@@ -115,14 +125,15 @@
 | `JWT_SECRET` | JWT 簽章密鑰；由 `authMiddleware` 與 `authRoutes` 使用 | **必填**（未設定時 `server.js` 會 exit(1)） | 無 |
 | `PORT` | server listen port | 選填 | `3001`（`server.js`） |
 | `FRONTEND_URL` | CORS allowed origin | 選填 | `http://localhost:3001`（`app.js`） |
-| `BASE_URL` | 預留：對外 base URL，目前未使用於程式邏輯 | 選填 | 無 |
+| `BASE_URL` | 綠界回呼網址（OrderResultURL / ReturnURL / ClientBackURL）的 base，由 `ecpayRoutes` 使用 | 選填 | `http://localhost:3001`（`ecpayRoutes.js`） |
 | `ADMIN_EMAIL` | seed admin 帳號的 email | 選填 | `admin@hexschool.com`（`src/database.js`） |
 | `ADMIN_PASSWORD` | seed admin 帳號的明文密碼 | 選填 | `12345678` |
 | `NODE_ENV` | 環境標記；目前**僅影響 bcrypt 成本**（測試時=1，否則=10） | 選填 | 由 vitest 自動設為 `test` |
-| `ECPAY_MERCHANT_ID` | ECPay 商店代號（**目前未使用**，預留） | 選填 | 無 |
-| `ECPAY_HASH_KEY` | ECPay HashKey（**目前未使用**，預留） | 選填 | 無 |
-| `ECPAY_HASH_IV` | ECPay HashIV（**目前未使用**，預留） | 選填 | 無 |
-| `ECPAY_ENV` | ECPay 環境（staging/production，**目前未使用**） | 選填 | 無 |
+| `ECPAY_MERCHANT_ID` | 綠界商店代號（`src/services/ecpay.js`） | 選填 | `3002607`（測試帳號） |
+| `ECPAY_HASH_KEY` | 綠界 HashKey | 選填 | `pwFHCqoQZGmho4w6`（測試帳號） |
+| `ECPAY_HASH_IV` | 綠界 HashIV | 選填 | `EkRm7iFT261dpevs`（測試帳號） |
+| `ECPAY_ENV` | 綠界環境（`staging` / `production`，決定端點主機） | 選填 | `staging` |
+| `ECPAY_CHOOSE_PAYMENT` | 付款方式（`ALL` 顯示全部 / `Credit` 僅信用卡 …） | 選填 | `ALL` |
 
 ### 設定方式
 
@@ -200,7 +211,7 @@ router.get('/', (req, res) => { /* ... */ });
 
 ### 注意
 
-- `tags` 用於在 Swagger UI 分組，建議命名：`Auth`、`Products`、`Cart`、`Orders`、`Admin Products`、`Admin Orders`。
+- `tags` 用於在 Swagger UI 分組，建議命名：`Auth`、`Products`、`Cart`、`Orders`、`Payments`、`Admin Products`、`Admin Orders`。
 - 需要認證的端點要加 `security: [{ bearerAuth: [] }]`（cart 額外加 `{ sessionId: [] }`）。
 - swagger config 已在 `swagger-config.js` 中定義 `securitySchemes.bearerAuth` (HTTP Bearer JWT) 與 `securitySchemes.sessionId` (apiKey, X-Session-Id)，可直接引用。
 - **`swagger-jsdoc` 不會驗證註解正確性**；如要驗證，可開啟 Swagger UI 或將 `openapi.json` 餵給 OpenAPI validator。

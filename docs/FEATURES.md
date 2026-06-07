@@ -9,12 +9,12 @@
 | 認證 | 註冊、登入、取得 profile | ✅ |
 | 商品（前台） | 列表（分頁）、詳情 | ✅ |
 | 購物車 | 加入、查看、修改數量、移除（雙模式認證） | ✅ |
-| 訂單 | 建立、付款（模擬）、列表、詳情 | ✅ |
+| 訂單 | 建立、列表、詳情、模擬付款（保留供測試） | ✅ |
+| 金流整合（ECPay） | AIO 全方位金流 + 本地端主動查詢對帳 | ✅ |
 | 後台商品 | 列表、新增、編輯、刪除（有 pending 訂單時擋下） | ✅ |
 | 後台訂單 | 列表（含 status 篩選）、詳情（含 user 資訊） | ✅ |
 | 頁面渲染 | 前台 9 頁、後台 2 頁（EJS + Vue 3 漸進式增強） | ✅ |
 | OpenAPI 文件 | `npm run openapi` 從 JSDoc 產生 | ✅ |
-| 金流整合（ECPay） | `.env.example` 預留變數，**邏輯尚未實作** | 📋 |
 | 訪客購物車合併（登入後） | **未實作** | 📋 |
 | 商品搜尋 / 分類 | **未實作** | 📋 |
 | 訂單取消 / 退款 | **未實作** | 📋 |
@@ -436,7 +436,7 @@
 
 **行為**
 
-模擬付款（**未串接真實金流**）。將訂單 `status` 從 `pending` 改為 `paid` 或 `failed`。
+模擬付款（**此端點本身不呼叫真實金流商**；真實金流見 [§5 綠界金流模組](#5-綠界金流模組apipaymentsecpay)）。將訂單 `status` 從 `pending` 改為 `paid` 或 `failed`。
 
 - 必填 body：`action`，必須為 `"success"` 或 `"fail"`。
 - 訂單必須屬於當前使用者，否則 404。
@@ -469,9 +469,166 @@
 
 > **注意：付款失敗時不會還原已扣的庫存**。若需要該行為，須在新功能規劃時加入。
 
+> **此端點為早期「模擬付款」機制，目前仍保留（供測試與快速切換訂單狀態），但前台訂單詳情頁已改用真實的綠界金流（見 [§5 綠界金流模組](#5-綠界金流模組apipaymentsecpay)）。** 兩者都會把訂單從 `pending` 改為 `paid` / `failed`，但綠界流程的 `paid` 必須通過「本地端主動查詢綠界」驗證才會寫入。
+
 ---
 
-## 5. 後台商品管理（`/api/admin/products`）
+## 5. 綠界金流模組（`/api/payments/ecpay`）
+
+整合綠界 ECPay **AIO 全方位金流（CMV-SHA256）**，讓既有「商品 → 購物車 → 結帳」流程可實際完成信用卡等付款。實作邏輯位於 `src/services/ecpay.js`（加解密、建立付款參數、查詢）與 `src/routes/ecpayRoutes.js`（端點）。
+
+### 設計重點：本地端主動查詢對帳（不信任前端帶回的結果）
+
+本專案僅運行於本地端，**綠界的 Server-to-Server 通知（ReturnURL）無法送達 `localhost`**。因此付款結果一律改由本地端「主動呼叫綠界 QueryTradeInfo/V5」確認，再決定是否把訂單標記為 `paid`。前端導回時帶的付款結果欄位**不被信任**，僅作為 UI 提示。
+
+完整付款流程：
+
+```
+訂單(pending) ──[POST /checkout/:orderId]──► 後端產生含 CheckMacValue 的參數
+        │                                          │
+        │  前端用回傳參數動態組 <form> 自動 POST   │
+        ▼                                          ▼
+  消費者在綠界付款頁完成付款（測試卡 4311-9522-2222-2222 / 3DS 1234）
+        │
+        ▼  綠界以 Form POST 把「瀏覽器」導回 OrderResultURL（localhost 瀏覽器可達）
+  POST /api/payments/ecpay/result
+        │
+        └──► 後端「主動查詢綠界」QueryTradeInfo
+                 │ 驗證 CheckMacValue + 判斷已付款
+                 ▼
+            更新訂單為 paid ──► 302 導回 /orders/:id?payment=success|failed
+```
+
+### 付款狀態判斷（`isTradePaid`）
+
+綠界 `TradeStatus`：`0`=未付款、`1`=已付款、`10200095`=交易未成立、`10200163`=BNPL 申請失敗。判斷規則：
+
+1. **CheckMacValue 未驗證通過 → 一律視為未付款**（防偽）。
+2. `TradeStatus === '1'` → 已付款（正式環境主要路徑）。
+3. 明確失敗碼（`0`、`10200047`、`10200095`、`10200058`、`10200115`、`10200163`）→ 未付款。
+4. **測試環境信用卡特例**：綠界 Stage 信用卡授權成功後，`QueryTradeInfo` 不會把 `TradeStatus` 進位到 `1`（會回中繼碼如 `10100058` 且 `PaymentDate` 為空），但會帶真實 `TradeNo` 與相符金額。因此「驗證通過 + 有真實 `TradeNo` + 金額相符 + 非明確失敗碼」也視為已付款，使本地端對帳在測試環境亦可運作。
+
+> 對帳具**冪等性**：只有當訂單仍為 `pending` 時才會更新；交易未成立或未付款則維持 `pending` 讓使用者重試。
+
+### 5.1 建立綠界付款　`POST /api/payments/ecpay/checkout/:orderId`　✅
+
+**行為**（需 `Authorization: Bearer <jwt>`）
+
+- 訂單必須屬於當前使用者，否則 404。
+- 訂單 status 必須是 `pending`，否則 400 `INVALID_STATUS`。
+- 每次結帳都會產生一組**全新的 `MerchantTradeNo`**（綠界要求永久唯一，格式 `FL` + base36 時間 + 3 碼亂數，≤20 英數字），並寫回 `orders.merchant_trade_no`。
+- `ItemName` 由訂單明細組成（`商品名稱 x數量` 以 `#` 串接），並消毒控制字元與特殊字元。
+- 回傳綠界付款頁 `action` URL 與含 `CheckMacValue` 的 `params`，由前端組成隱藏 `<form>` 自動 POST 至綠界（整頁跳轉）。
+
+**回應 200**
+
+```json
+{
+  "data": {
+    "action": "https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5",
+    "params": {
+      "MerchantID": "3002607",
+      "MerchantTradeNo": "FLLXXXXXXABC",
+      "MerchantTradeDate": "2026/06/07 15:40:11",
+      "PaymentType": "aio",
+      "TotalAmount": 3360,
+      "TradeDesc": "花漾生活訂單 ORD-20260607-A1B2C",
+      "ItemName": "粉色玫瑰花束 x2",
+      "ReturnURL": "http://localhost:3001/api/payments/ecpay/notify",
+      "ChoosePayment": "ALL",
+      "EncryptType": 1,
+      "OrderResultURL": "http://localhost:3001/api/payments/ecpay/result",
+      "ClientBackURL": "http://localhost:3001/orders/<id>?payment=cancel",
+      "CheckMacValue": "..."
+    }
+  },
+  "error": null,
+  "message": "成功"
+}
+```
+
+**錯誤情境**
+
+| HTTP | error | message |
+|------|-------|---------|
+| 400 | `INVALID_STATUS` | `訂單狀態不是 pending，無法付款` |
+| 401 | `UNAUTHORIZED` | 未帶 token 或 token 無效 |
+| 404 | `NOT_FOUND` | `訂單不存在` |
+
+### 5.2 付款完成導回　`POST /api/payments/ecpay/result`　✅
+
+**行為**（OrderResultURL，**無認證**，由綠界以 Form POST 觸發瀏覽器導回）
+
+- 以 body 的 `MerchantTradeNo` 反查訂單；查無 → 302 導向 `/orders?payment=failed`。
+- **後端主動呼叫 `queryTradeInfo` 驗證**（附帶預期金額比對），通過則把訂單更新為 `paid`。
+- 最後 302 導回 `/orders/:id?payment=success`（已付款）或 `?payment=failed`（尚未收到付款）。
+- 不信任此處 body 帶回的付款欄位，僅用 `MerchantTradeNo` 定位訂單。
+
+### 5.3 Server 通知佔位　`POST /api/payments/ecpay/notify`　✅
+
+**行為**（ReturnURL，**無認證**）
+
+- 本地端收不到綠界 Server-to-Server 通知（`localhost` 無法被綠界伺服器呼叫），此端點為綠界**必填欄位的佔位**。
+- 若日後透過 tunnel 對外，收到通知時同樣以主動查詢確認後對帳。
+- **無論結果如何都回應純文字 `1|OK`**，避免綠界重送。
+
+### 5.4 主動查詢對帳　`POST /api/payments/ecpay/verify/:orderId`　✅
+
+**行為**（需 `Authorization: Bearer <jwt>`）
+
+付款結果確認的**可信來源**，也是前端「確認付款結果」按鈕與導回後自動對帳所呼叫的端點。
+
+- 訂單必須屬於當前使用者，否則 404。
+- 訂單尚未發起綠界付款（無 `merchant_trade_no`）→ 400 `VALIDATION_ERROR`。
+- 呼叫綠界 `QueryTradeInfo/V5`，驗證回應 CheckMacValue 與金額後，依 `isTradePaid` 判斷並（冪等地）更新訂單。
+- 查詢綠界失敗（網路/逾時等）→ 502 `ECPAY_QUERY_FAILED`。
+
+**回應 200**
+
+```json
+{
+  "data": {
+    "id": "...", "order_no": "ORD-...", "status": "paid",
+    "merchant_trade_no": "FLLXXXXXXABC",
+    "ecpay_trade_no": "2606071200566554",
+    "payment_type": "Credit_CreditCard",
+    "paid_at": "2026/06/07 12:00:00",
+    "items": [ ... ],
+    "trade_status": "1",
+    "paid": true
+  },
+  "error": null,
+  "message": "付款成功"
+}
+```
+
+> 未收到付款時 `status` 維持 `pending`、`paid: false`、`message` 為 `尚未收到付款`。
+
+**錯誤情境**
+
+| HTTP | error | message |
+|------|-------|---------|
+| 400 | `VALIDATION_ERROR` | `此訂單尚未發起綠界付款` |
+| 401 | `UNAUTHORIZED` | 未帶 token 或 token 無效 |
+| 404 | `NOT_FOUND` | `訂單不存在` |
+| 502 | `ECPAY_QUERY_FAILED` | `查詢綠界付款結果失敗，請稍後再試` |
+
+### 環境變數
+
+| 變數 | 預設 | 說明 |
+|------|------|------|
+| `ECPAY_MERCHANT_ID` | `3002607` | 綠界商店代號（預設為測試帳號） |
+| `ECPAY_HASH_KEY` | `pwFHCqoQZGmho4w6` | HashKey（測試帳號） |
+| `ECPAY_HASH_IV` | `EkRm7iFT261dpevs` | HashIV（測試帳號） |
+| `ECPAY_ENV` | `staging` | `production` 切換正式環境端點 |
+| `ECPAY_CHOOSE_PAYMENT` | `ALL` | 付款方式；`ALL` 顯示全部，或指定單一如 `Credit` |
+| `BASE_URL` | `http://localhost:3001` | 組 OrderResultURL / ReturnURL / ClientBackURL 用 |
+
+> 上線正式環境須換成正式商店金鑰、`ECPAY_ENV=production`、`BASE_URL` 改 HTTPS 公開網域，並補上可公開訪問的 ReturnURL（Server Notify）+ 冪等處理，主動查詢作為對帳備援。
+
+---
+
+## 6. 後台商品管理（`/api/admin/products`）
 
 **整支 router 套用 `authMiddleware, adminMiddleware`**。非 admin 一律 403。
 
@@ -551,11 +708,11 @@
 
 ---
 
-## 6. 後台訂單管理（`/api/admin/orders`）
+## 7. 後台訂單管理（`/api/admin/orders`）
 
 **整支 router 套用 `authMiddleware, adminMiddleware`**。
 
-### 6.1 後台訂單列表　`GET /api/admin/orders`　✅
+### 7.1 後台訂單列表　`GET /api/admin/orders`　✅
 
 **行為**
 
@@ -588,7 +745,7 @@
 }
 ```
 
-### 6.2 後台訂單詳情　`GET /api/admin/orders/:id`　✅
+### 7.2 後台訂單詳情　`GET /api/admin/orders/:id`　✅
 
 **行為**
 
@@ -620,7 +777,7 @@
 
 ---
 
-## 7. 頁面（EJS + Vue 3）
+## 8. 頁面（EJS + Vue 3）
 
 頁面路由本身**不檢查登入狀態**；需要登入的頁面在前端透過 `Auth.requireAuth()` / `Auth.requireAdmin()` 守門（未登入會自動轉址到 `/login?redirect=<原路徑>`）。
 
@@ -632,7 +789,7 @@
 | `/checkout` | `pages/checkout.ejs` | `pages/checkout.js` | 結帳表單（要求登入） |
 | `/login` | `pages/login.ejs` | `pages/login.js` | 登入 / 註冊（tab 切換）；支援 `?redirect=<path>` |
 | `/orders` | `pages/orders.ejs` | `pages/orders.js` | 我的訂單（要求登入） |
-| `/orders/:id` | `pages/order-detail.ejs` | `pages/order-detail.js` | 訂單詳情 + 模擬付款（要求登入） |
+| `/orders/:id` | `pages/order-detail.ejs` | `pages/order-detail.js` | 訂單詳情 +「前往綠界付款」/「確認付款結果」（要求登入；導回後自動對帳） |
 | `/admin/products` | `pages/admin/products.ejs` | `pages/admin-products.js` | 後台商品 CRUD（要求 admin） |
 | `/admin/orders` | `pages/admin/orders.ejs` | `pages/admin-orders.js` | 後台訂單列表 + 詳情 modal（要求 admin） |
 
@@ -640,7 +797,7 @@
 
 ---
 
-## 8. 自動產生 OpenAPI 文件
+## 9. 自動產生 OpenAPI 文件
 
 執行 `npm run openapi` 會：
 

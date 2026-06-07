@@ -6,8 +6,22 @@
 ## [Unreleased]
 
 ### Added
+- **綠界 ECPay 金流串接（AIO 全方位金流，CMV-SHA256）**：
+  - 新增 `src/services/ecpay.js`：CheckMacValue 產生／驗證（SHA256 + `ecpayUrlEncode`，timing-safe）、`buildCheckoutParams`、`genMerchantTradeNo`、`queryTradeInfo`（主動查詢 QueryTradeInfo/V5）、`isTradePaid`（含測試環境信用卡中繼碼特例）。
+  - 新增 `src/routes/ecpayRoutes.js`，掛載於 `/api/payments/ecpay`：`POST /checkout/:orderId`（Bearer）、`POST /result`（OrderResultURL）、`POST /notify`（ReturnURL 佔位，回 `1|OK`）、`POST /verify/:orderId`（Bearer，主動對帳）。
+  - **本地端主動查詢對帳**：因 `localhost` 收不到綠界 Server-to-Server 通知，付款結果一律由後端主動呼叫綠界查詢確認，不信任前端帶回的結果。
+  - 前台訂單詳情頁改用綠界付款：「前往綠界付款」（動態組 form 整頁跳轉）與「確認付款結果」（主動對帳），導回後自動對帳。
+  - 新增錯誤碼 `ECPAY_QUERY_FAILED`（502，查詢綠界失敗）。
 - 初版 `docs/` 文件結構：README、ARCHITECTURE、DEVELOPMENT、FEATURES、TESTING、CHANGELOG、plans/、plans/archive/。
 - 專案入口 `CLAUDE.md`，提供 Claude Code / 開發者快速入口與規則總覽。
+
+### Changed
+- `orders` 資料表新增綠界金流欄位 `merchant_trade_no`（UNIQUE）、`ecpay_trade_no`、`payment_type`、`paid_at`；既有 `database.sqlite` 由 `migrateOrdersEcpayColumns()` 於啟動時自動 `ALTER TABLE` 補欄位。
+- `.env.example` 新增 `ECPAY_CHOOSE_PAYMENT`（付款方式，預設 `ALL`）。
+- `PATCH /api/orders/:id/pay`（模擬付款）保留供測試，但前台改以綠界金流為主要付款方式。
+
+### Tests
+- 新增 `tests/ecpay.test.js`：CheckMacValue 官方測試向量、`isTradePaid` 判斷、`buildCheckoutParams`，以及 checkout / verify 端點整合測試（查詢以 `vi.spyOn` mock 避免外部網路）。
 
 ---
 
